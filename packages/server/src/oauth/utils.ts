@@ -1332,87 +1332,100 @@ export async function getLoginForGatewayAuth(
 
   const globalSystemRepo = getGlobalSystemRepo();
 
-  // 1. Try to find existing user by Gateway external ID within the project
-  let user = await getUserByExternalId(globalSystemRepo, userId, projectId);
+  // Steps 1-5 run two or more searches on every request. Reuse a recent answer for the same
+  // gateway user, so a burst of requests does not hold a database connection each for them.
+  const identityCacheKey = `${projectId}|${userId}|${userEmail.toLowerCase()}`;
+  const cachedIdentity = getCachedGatewayIdentity(identityCacheKey);
+  let user: User | undefined = cachedIdentity?.user;
+  let membership: WithId<ProjectMembership> | undefined = cachedIdentity?.membership;
 
-  // 2. Fall back to email lookup within the project
-  if (!user) {
-    user = await getUserByEmailInProject(userEmail.toLowerCase(), projectId);
-  }
+  if (!user || !membership) {
+    // 1. Try to find existing user by Gateway external ID within the project
+    user = await getUserByExternalId(globalSystemRepo, userId, projectId);
 
-  // 3. If no user exists, create one
-  if (!user) {
-    const emailPrefix = userEmail.split('@')[0] || 'User';
-    const nameParts = emailPrefix.split(/[._-]/);
-    const firstName = nameParts[0] ? nameParts[0].charAt(0).toUpperCase() + nameParts[0].slice(1) : 'User';
-    const lastName = nameParts.length > 1
-      ? nameParts.slice(1).map((p: string) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
-      : 'User';
+    // 2. Fall back to email lookup within the project
+    if (!user) {
+      user = await getUserByEmailInProject(userEmail.toLowerCase(), projectId);
+    }
 
-    user = await globalSystemRepo.createResource<User>({
-      resourceType: 'User',
-      firstName,
-      lastName,
-      email: userEmail.toLowerCase(),
-      externalId: userId,
-      project: { reference: `Project/${projectId}` },
-    });
-    getLogger().info('Gateway auth: created new User', { userId: user.id, email: userEmail });
-  }
+    // 3. If no user exists, create one
+    if (!user) {
+      const emailPrefix = userEmail.split('@')[0] || 'User';
+      const nameParts = emailPrefix.split(/[._-]/);
+      const firstName = nameParts[0] ? nameParts[0].charAt(0).toUpperCase() + nameParts[0].slice(1) : 'User';
+      const lastName = nameParts.length > 1
+        ? nameParts.slice(1).map((p: string) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
+        : 'User';
 
-  // 4. Find existing ProjectMembership
-  let membership = await globalSystemRepo.searchOne<ProjectMembership>({
-    resourceType: 'ProjectMembership',
-    filters: [
-      { code: 'user', operator: Operator.EQUALS, value: `User/${user.id as string}` },
-      { code: 'project', operator: Operator.EQUALS, value: `Project/${projectId}` },
-    ],
-  });
+      user = await globalSystemRepo.createResource<User>({
+        resourceType: 'User',
+        firstName,
+        lastName,
+        email: userEmail.toLowerCase(),
+        externalId: userId,
+        project: { reference: `Project/${projectId}` },
+      });
+      getLogger().info('Gateway auth: created new User', { userId: user.id, email: userEmail });
+    }
 
-  // 5. If no membership, create one with a Practitioner profile
-  if (!membership) {
-    const project = await globalSystemRepo.readResource<Project>('Project', projectId);
-    const projectSystemRepo = await getProjectSystemRepo(project);
-
-    // Parse name from email or Gateway headers
-    const emailPrefix = userEmail.split('@')[0] || 'User';
-    const nameParts = emailPrefix.split(/[._-]/);
-    const givenName = nameParts[0] ? nameParts[0].charAt(0).toUpperCase() + nameParts[0].slice(1) : 'User';
-    const familyName = nameParts.length > 1
-      ? nameParts.slice(1).map((p: string) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
-      : 'User';
-
-    // Create Practitioner profile
-    const practitioner = await projectSystemRepo.createResource<Practitioner>({
-      resourceType: 'Practitioner',
-      name: [{ given: [givenName], family: familyName }],
-      telecom: [{ system: 'email', value: userEmail.toLowerCase() }],
-      identifier: [
-        {
-          system: 'https://healthtalk.ai/gateway/user-id',
-          value: userId,
-        },
+    // 4. Find existing ProjectMembership
+    membership = await globalSystemRepo.searchOne<ProjectMembership>({
+      resourceType: 'ProjectMembership',
+      filters: [
+        { code: 'user', operator: Operator.EQUALS, value: `User/${user.id as string}` },
+        { code: 'project', operator: Operator.EQUALS, value: `Project/${projectId}` },
       ],
     });
 
-    // Create ProjectMembership
-    membership = await globalSystemRepo.createResource<ProjectMembership>({
-      resourceType: 'ProjectMembership',
-      project: { reference: `Project/${projectId}` },
-      user: createReference(user),
-      profile: { reference: `Practitioner/${practitioner.id}` },
-      externalId: headers.userId,
-    });
+    // 5. If no membership, create one with a Practitioner profile
+    if (!membership) {
+      const project = await globalSystemRepo.readResource<Project>('Project', projectId);
+      const projectSystemRepo = await getProjectSystemRepo(project);
 
-    getLogger().info('Gateway auth: created Practitioner and ProjectMembership', {
-      practitionerId: practitioner.id,
-      membershipId: membership.id,
-    });
+      // Parse name from email or Gateway headers
+      const emailPrefix = userEmail.split('@')[0] || 'User';
+      const nameParts = emailPrefix.split(/[._-]/);
+      const givenName = nameParts[0] ? nameParts[0].charAt(0).toUpperCase() + nameParts[0].slice(1) : 'User';
+      const familyName = nameParts.length > 1
+        ? nameParts.slice(1).map((p: string) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ')
+        : 'User';
+
+      // Create Practitioner profile
+      const practitioner = await projectSystemRepo.createResource<Practitioner>({
+        resourceType: 'Practitioner',
+        name: [{ given: [givenName], family: familyName }],
+        telecom: [{ system: 'email', value: userEmail.toLowerCase() }],
+        identifier: [
+          {
+            system: 'https://healthtalk.ai/gateway/user-id',
+            value: userId,
+          },
+        ],
+      });
+
+      // Create ProjectMembership
+      membership = await globalSystemRepo.createResource<ProjectMembership>({
+        resourceType: 'ProjectMembership',
+        project: { reference: `Project/${projectId}` },
+        user: createReference(user),
+        profile: { reference: `Practitioner/${practitioner.id}` },
+        externalId: headers.userId,
+      });
+
+      getLogger().info('Gateway auth: created Practitioner and ProjectMembership', {
+        practitionerId: practitioner.id,
+        membershipId: membership.id,
+      });
+    }
   }
 
   if (membership.active === false) {
+    gatewayIdentityCache.delete(identityCacheKey);
     getLogger().warn('Gateway auth: membership is inactive', { membershipId: membership.id });
     return undefined;
+  }
+  if (!cachedIdentity) {
+    setCachedGatewayIdentity(identityCacheKey, user, membership);
   }
 
   // 6. Read the project
@@ -1433,6 +1446,49 @@ export async function getLoginForGatewayAuth(
 
   // 8. Build auth result using existing makeAuthResult pattern
   return makeAuthResult(globalSystemRepo, req, login, project, membership);
+}
+
+/**
+ * Per-instance cache of the gateway user and membership lookups in getLoginForGatewayAuth.
+ * A short TTL bounds how long a changed or deactivated membership can still be used.
+ */
+const GATEWAY_IDENTITY_CACHE_TTL_MS = 60_000;
+const GATEWAY_IDENTITY_CACHE_MAX_ENTRIES = 5_000;
+const gatewayIdentityCache = new Map<
+  string,
+  { user: User; membership: WithId<ProjectMembership>; expiresAt: number }
+>();
+
+function getCachedGatewayIdentity(
+  key: string
+): { user: User; membership: WithId<ProjectMembership> } | undefined {
+  const entry = gatewayIdentityCache.get(key);
+  if (!entry) {
+    return undefined;
+  }
+  if (entry.expiresAt <= Date.now()) {
+    gatewayIdentityCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function setCachedGatewayIdentity(key: string, user: User, membership: WithId<ProjectMembership>): void {
+  if (gatewayIdentityCache.size >= GATEWAY_IDENTITY_CACHE_MAX_ENTRIES) {
+    // Map keeps insertion order, so the first key is the oldest entry.
+    const oldest = gatewayIdentityCache.keys().next().value;
+    if (oldest !== undefined) {
+      gatewayIdentityCache.delete(oldest);
+    }
+  }
+  gatewayIdentityCache.set(key, { user, membership, expiresAt: Date.now() + GATEWAY_IDENTITY_CACHE_TTL_MS });
+}
+
+/**
+ * Clears the gateway identity cache. For tests.
+ */
+export function clearGatewayIdentityCache(): void {
+  gatewayIdentityCache.clear();
 }
 
 /**

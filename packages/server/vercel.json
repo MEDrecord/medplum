@@ -2,6 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "framework": null,
+  "regions": [
+    "fra1"
+  ],
   "installCommand": "npm install --prefix=../..",
   "buildCommand": "npm run vercel-build",
   "outputDirectory": ".",
