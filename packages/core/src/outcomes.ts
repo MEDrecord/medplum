@@ -18,6 +18,7 @@ const MULTIPLE_MATCHES_ID = 'multiple-matches';
 const TOO_MANY_REQUESTS_ID = 'too-many-requests';
 const ACCEPTED_ID = 'accepted';
 const SERVER_TIMEOUT_ID = 'server-timeout';
+const SERVICE_UNAVAILABLE_ID = 'service-unavailable';
 const BUSINESS_RULE = 'business-rule';
 
 export const allOk: OperationOutcome = {
@@ -299,6 +300,37 @@ export function serverTimeout(msg?: string): OperationOutcome {
   };
 }
 
+/**
+ * Returns an OperationOutcome for a temporary outage, such as the database refusing new connections.
+ * Clients should retry the request; it is not an authentication or validation failure.
+ * @param msg - Optional message describing the outage.
+ * @returns An OperationOutcome that maps to HTTP 503 Service Unavailable.
+ */
+export function serviceUnavailable(msg?: string): OperationOutcome {
+  return {
+    resourceType: 'OperationOutcome',
+    id: SERVICE_UNAVAILABLE_ID,
+    issue: [
+      {
+        severity: 'error',
+        code: 'transient',
+        details: {
+          text: msg ?? 'Service temporarily unavailable',
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * Returns true if the outcome represents a temporary outage (HTTP 503).
+ * @param outcome - The outcome to check.
+ * @returns True if the outcome is a service-unavailable outcome.
+ */
+export function isServiceUnavailable(outcome: OperationOutcome): boolean {
+  return outcome.id === SERVICE_UNAVAILABLE_ID;
+}
+
 export function redirect(url: URL): OperationOutcome {
   const urlStr = url.toString();
   return {
@@ -429,6 +461,8 @@ export function getStatus(outcome: OperationOutcome): number {
       return 429;
     case SERVER_TIMEOUT_ID:
       return 504;
+    case SERVICE_UNAVAILABLE_ID:
+      return 503;
     default:
       return outcome.issue?.[0]?.code === 'exception' ? 500 : 400;
   }

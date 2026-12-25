@@ -41,6 +41,7 @@ export const locks = {
   migration: 1,
 };
 
+
 export async function initDatabase(serverConfig: MedplumServerConfig): Promise<void> {
   pool = await initPool(serverConfig.database, serverConfig.databaseProxyEndpoint);
 
@@ -105,6 +106,13 @@ export async function closeDatabase(): Promise<void> {
 }
 
 async function runMigrations(pool: Pool): Promise<void> {
+  // On serverless hosts every cold start gets here. When the schema is already current there is
+  // nothing to migrate, so check that first without the advisory lock: otherwise a burst of cold
+  // starts queues on the lock (2 s retry interval), each holding a database connection while it waits.
+  if (await withPoolClient(isSchemaCurrent, pool)) {
+    return;
+  }
+
   return withPoolClient(async (client) => {
     let hasLock = false;
     try {
@@ -188,7 +196,36 @@ async function migrate(client: PoolClient): Promise<void> {
   }
 
   await runAllPendingPreDeployMigrations(client, preDeployVersion);
+  await checkPostDeployMigrations(client);
+}
 
+/**
+ * Returns true when every pre-deploy migration has been applied, after running the read-only
+ * post-deploy checks. Returns false (take the lock and migrate) if the state cannot be read,
+ * for example on a new database without the DatabaseMigration table.
+ * @param client - The database client.
+ * @returns True if no pre-deploy migration is pending.
+ */
+async function isSchemaCurrent(client: PoolClient): Promise<boolean> {
+  let preDeployVersion: number;
+  try {
+    preDeployVersion = await getPreDeployVersion(client);
+  } catch {
+    return false;
+  }
+  if (preDeployVersion === MigrationVersion.UNKNOWN || preDeployVersion < getPreDeployMigrationVersions().length) {
+    return false;
+  }
+  await checkPostDeployMigrations(client);
+  return true;
+}
+
+/**
+ * Logs a pending post-deploy migration, and refuses to start a server version that is too new for it.
+ * Read-only: it needs no lock.
+ * @param client - The database client.
+ */
+async function checkPostDeployMigrations(client: PoolClient): Promise<void> {
   const postDeployVersion = await getPostDeployVersion(client);
   const pendingPostDeployMigration = await getPendingPostDeployMigration(client);
   if (postDeployVersion !== MigrationVersion.FIRST_BOOT && pendingPostDeployMigration !== MigrationVersion.NONE) {

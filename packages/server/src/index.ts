@@ -7,8 +7,10 @@ import { loadConfig } from './config/loader';
 import { globalLogger } from './logger';
 import { getServerVersion } from './util/version';
 
+import { DatabaseMode, getDatabasePool } from './database';
+
 // Re-export for Vercel serverless deployment
-export { initApp, loadConfig };
+export { DatabaseMode, getDatabasePool, initApp, loadConfig, shutdownApp };
 export async function main(configName: string): Promise<void> {
   process.on('unhandledRejection', (err: any) => {
     globalLogger.error('Unhandled promise rejection', err);
