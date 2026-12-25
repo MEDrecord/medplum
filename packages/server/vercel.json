@@ -11,12 +11,22 @@
   "functions": {
     "api/index.js": {
       "includeFiles": "{dist/**,../definitions/dist/**}"
+    },
+    "api/workers.js": {
+      "includeFiles": "{dist/**,../definitions/dist/**}",
+      "maxDuration": 300
     }
   },
   "rewrites": [
     {
       "source": "/(.*)",
       "destination": "/api"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/workers",
+      "schedule": "* * * * *"
     }
   ]
 }

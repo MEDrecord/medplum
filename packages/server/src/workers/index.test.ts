@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { BackgroundJobContext, WithId } from '@medplum/core';
 import type { Patient } from '@medplum/fhirtypes';
-import { addBackgroundJobs, closeWorkers, initWorkers } from '.';
+import { addBackgroundJobs, closeWorkers, drainWorkers, initWorkers } from '.';
 import { loadTestConfig } from '../config/loader';
 import type { WorkerName } from '../config/types';
 import { closeDatabase, initDatabase } from '../database';
@@ -71,6 +71,47 @@ describe('Workers', () => {
       await closeRedis();
     }
   );
+
+  test('drainWorkers runs the workers, then pauses them, and can run again', async () => {
+    const config = await loadTestConfig();
+    config.workers = { enabled: ['*'] };
+    initRedis(config);
+    await initDatabase(config);
+    await seedDatabase(config);
+    initBinaryStorage('file:binary');
+    initWorkers(config);
+
+    const first = await drainWorkers({ maxDurationMs: 10_000, pollIntervalMs: 50 });
+    expect(first.drained).toBe(true);
+    expect(Object.keys(first.remaining)).toContain('SubscriptionQueue');
+    expect(Object.values(first.remaining).every((n) => n === 0)).toBe(true);
+
+    // The workers were paused at the end of the first run; a second run resumes them.
+    const second = await drainWorkers({ maxDurationMs: 10_000, pollIntervalMs: 50 });
+    expect(second.drained).toBe(true);
+
+    await closeWorkers();
+    await closeDatabase();
+    await closeRedis();
+  });
+
+  test('drainWorkers with no workers enabled returns at once', async () => {
+    const config = await loadTestConfig();
+    config.workers = { enabled: [] };
+    initRedis(config);
+    await initDatabase(config);
+    await seedDatabase(config);
+    initBinaryStorage('file:binary');
+    initWorkers(config);
+
+    const result = await drainWorkers({ maxDurationMs: 10_000, pollIntervalMs: 50 });
+    expect(result.drained).toBe(true);
+    expect(result.remaining).toEqual({});
+
+    await closeWorkers();
+    await closeDatabase();
+    await closeRedis();
+  });
 
   describe('addBackgroundJobs', () => {
     afterEach(() => {
