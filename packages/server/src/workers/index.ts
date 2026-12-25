@@ -145,7 +145,7 @@ async function countPendingJobs(): Promise<Record<string, number>> {
       continue;
     }
     const counts = await queue.getJobCounts('active', 'waiting', 'prioritized');
-    result[queueName] = (counts.active ?? 0) + (counts.waiting ?? 0) + (counts.prioritized ?? 0);
+    result[queueName] = (counts?.active ?? 0) + (counts?.waiting ?? 0) + (counts?.prioritized ?? 0);
   }
   return result;
 }
