@@ -83,6 +83,8 @@ describe('Workers', () => {
       await seedDatabase(config);
       initBinaryStorage('file:binary');
       initWorkers(config);
+      // The bullmq mock shares one jest.fn per method across tests: start each test from zero calls.
+      jest.clearAllMocks();
       try {
         await fn();
       } finally {
