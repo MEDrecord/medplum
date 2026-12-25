@@ -27,45 +27,12 @@
 
 import { attachDatabasePool } from '@vercel/functions';
 import express from 'express';
+import { configureRedisForVercel } from './_vercel-redis.js';
 
 // Import from the bundled dist/ folder (created by esbuild)
 // This avoids the ESM extensionless import issues since esbuild bundles everything
 let initAppPromise = null;
 let expressApp = null;
-
-/**
- * Configure Redis for Vercel/Upstash environment.
- * 
- * Handles two scenarios:
- * 1. Vercel's Upstash integration provides REDIS_URL or KV_URL - parses and sets MEDPLUM_REDIS_* vars
- * 2. Manual MEDPLUM_REDIS_* vars are set - ensures TLS is enabled for Upstash hosts
- *
- * Medplum expects individual MEDPLUM_REDIS_HOST, MEDPLUM_REDIS_PORT, MEDPLUM_REDIS_PASSWORD vars.
- */
-function configureRedisForVercel() {
-  const redisUrl = process.env.REDIS_URL || process.env.KV_URL;
-  
-  // If REDIS_URL is provided, parse it into individual MEDPLUM vars
-  if (redisUrl) {
-    try {
-      const url = new URL(redisUrl);
-      
-      // Set individual MEDPLUM_REDIS_* vars if not already set
-      process.env.MEDPLUM_REDIS_HOST ??= url.hostname;
-      process.env.MEDPLUM_REDIS_PORT ??= url.port || '6379';
-      process.env.MEDPLUM_REDIS_PASSWORD ??= decodeURIComponent(url.password);
-    } catch (e) {
-      console.error('[Medplum] Failed to parse REDIS_URL:', e.message);
-    }
-  }
-
-  // Enable TLS for Upstash hosts (they require TLS/SSL connections)
-  // Upstash hostnames contain "upstash.io"
-  const redisHost = process.env.MEDPLUM_REDIS_HOST || '';
-  if (redisHost.includes('upstash.io') && !process.env.MEDPLUM_REDIS_TLS) {
-    process.env.MEDPLUM_REDIS_TLS = JSON.stringify({});
-  }
-}
 
 /**
  * Lazy initialization of the Express app.
@@ -102,6 +69,14 @@ async function getApp() {
     // Override settings for serverless environment
     // Heartbeat doesn't work well with cold starts
     process.env.MEDPLUM_HEARTBEAT_ENABLED ??= 'false';
+
+    // Background workers: with WORKERS_VIA_CRON=true they run only in api/workers.js, which a Vercel cron
+    // calls every minute. Workers inside request functions are frozen mid-job when Vercel pauses the
+    // instance, so their job locks expire. Vercel crons only fire on production deployments, so leave
+    // this unset on preview/test deployments or nothing processes their queues.
+    if (process.env.WORKERS_VIA_CRON === 'true') {
+      process.env.MEDPLUM_WORKERS_ENABLED = '[]';
+    }
     
     // Database migrations: Set MEDPLUM_DATABASE_RUN_MIGRATIONS=true to run migrations on startup.
     // Note: In serverless with high concurrency, multiple cold starts may compete for the migration lock.
