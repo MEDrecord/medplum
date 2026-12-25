@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright Orangebot, Inc. and Medplum contributors
 // SPDX-License-Identifier: Apache-2.0
 import type { ProfileResource, WithId } from '@medplum/core';
-import { Logger, OperationOutcomeError, badRequest, isUUID, parseLogLevel } from '@medplum/core';
+import { Logger, OperationOutcomeError, badRequest, isServiceUnavailable, isUUID, parseLogLevel } from '@medplum/core';
 import type {
   Bot,
   ClientApplication,
@@ -153,6 +153,12 @@ export async function attachRequestContext(req: Request, res: Response, next: Ne
     // Ensure next() is called in a request context, so later middleware (e.g. logging) can run correctly
     ctx ??= new RequestContext(requestId, traceId);
     requestContextStore.run(ctx, () => {
+      if (err instanceof OperationOutcomeError && isServiceUnavailable(err.outcome)) {
+        // Temporary outage while authenticating: answer 503 so the client retries, not 400/401
+        getLogger().warn('Authentication unavailable', { err: err.toString() });
+        next(err);
+        return;
+      }
       getLogger().error('Authentication error', { err: err.toString(), stack: err.stack });
       const outcome = badRequest('Authentication error');
       outcome.issue[0].diagnostics = err.toString();

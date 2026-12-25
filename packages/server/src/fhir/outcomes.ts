@@ -54,8 +54,12 @@ export function sendOutcome(res: Response, outcome: OperationOutcome): Response 
   for (const ext of outcome.extension ?? EMPTY) {
     extension = append(extension, ext);
   }
+  const status = getStatus(outcome);
+  if (status === 503) {
+    res.set('Retry-After', '2');
+  }
   return res
-    .status(getStatus(outcome))
+    .status(status)
     .type(ContentType.FHIR_JSON)
     .json({ ...outcome, extension } as OperationOutcome);
 }

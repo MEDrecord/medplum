@@ -30,7 +30,8 @@ import { globalLogger } from './logger';
 import { GetDataVersionSql, GetVersionSql } from './migration-sql';
 import { getLatestPostDeployMigrationVersion, getPreDeployMigrationVersions } from './migrations/migration-versions';
 
-const preDeployVersion = getPreDeployMigrationVersions().length;
+const currentPreDeployVersion = getPreDeployMigrationVersions().length;
+let preDeployVersion = currentPreDeployVersion;
 const latestVersion = getLatestPostDeployMigrationVersion();
 
 describe('Database config', () => {
@@ -207,15 +208,34 @@ describe('Database config', () => {
 
   test('Cannot acquire migration lock', async () => {
     advisoryLockResponse = false;
-    const config = await loadTestConfig();
-    config.database.runMigrations = true;
-    const initDBPromise = initDatabase(config);
+    // A pre-deploy migration is pending, so the lock is needed
+    preDeployVersion = currentPreDeployVersion - 1;
+    try {
+      const config = await loadTestConfig();
+      config.database.runMigrations = true;
+      const initDBPromise = initDatabase(config);
 
-    // Use `jest.runAllTimersAsync().catch(...)` instead of `await jest.runAllTimersAsync()` since
-    // we expect initDBPromise to reject. Based on https://github.com/jestjs/jest/issues/14120
-    jest.runAllTimersAsync().catch((reason) => console.error('Unexpected error in jest.runAllTimersAsync', reason));
+      // Use `jest.runAllTimersAsync().catch(...)` instead of `await jest.runAllTimersAsync()` since
+      // we expect initDBPromise to reject. Based on https://github.com/jestjs/jest/issues/14120
+      jest.runAllTimersAsync().catch((reason) => console.error('Unexpected error in jest.runAllTimersAsync', reason));
 
-    await expect(initDBPromise).rejects.toThrow('Failed to acquire migration lock');
+      await expect(initDBPromise).rejects.toThrow('Failed to acquire migration lock');
+    } finally {
+      preDeployVersion = currentPreDeployVersion;
+      advisoryLockResponse = true;
+    }
+  });
+
+  test('Skips the migration lock when the schema is current', async () => {
+    // The lock would fail; a current schema must not need it
+    advisoryLockResponse = false;
+    try {
+      const config = await loadTestConfig();
+      config.database.runMigrations = true;
+      await expect(initDatabase(config)).resolves.toBeUndefined();
+    } finally {
+      advisoryLockResponse = true;
+    }
   });
 
   test('Default connection settings', async () => {

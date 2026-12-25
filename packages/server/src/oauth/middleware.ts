@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright Orangebot, Inc. and Medplum contributors
 // SPDX-License-Identifier: Apache-2.0
 import type { ProfileResource, WithId } from '@medplum/core';
-import { OperationOutcomeError, unauthorized } from '@medplum/core';
+import { OperationOutcomeError, isServiceUnavailable, serviceUnavailable, unauthorized } from '@medplum/core';
 import type { Bot, ClientApplication, Login, Project, ProjectMembership, UserConfiguration } from '@medplum/fhirtypes';
 import type { NextFunction, Request, Response } from 'express';
 import type { IncomingMessage } from 'node:http';
@@ -9,6 +9,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { getConfig } from '../config/loader';
 import { AuthenticatedRequestContext, getRequestContext } from '../context';
 import type { Repository } from '../fhir/repo';
+import { isTransientDatabaseError } from '../database-errors';
 import { getLogger } from '../logger';
 import { validateGatewayRequest } from './gateway';
 import { getLoginForAccessToken, getLoginForBasicAuth, getLoginForGatewayAuth } from './utils';
@@ -130,6 +131,7 @@ export async function authenticateTokenImpl(req: Request): Promise<Authenticatio
       };
       return await getLoginForGatewayAuth(req, machineHeaders);
     } catch (err) {
+      rethrowIfUnavailable(err);
       getLogger().warn('Gateway M2M auth failed', { err: String(err) });
       return undefined;
     }
@@ -142,6 +144,7 @@ export async function authenticateTokenImpl(req: Request): Promise<Authenticatio
       try {
         return await getLoginForGatewayAuth(req, gatewayHeaders);
       } catch (err) {
+        rethrowIfUnavailable(err);
         getLogger().warn('Gateway auth failed', { err: String(err), userId: gatewayHeaders.userId });
         return undefined;
       }
@@ -171,12 +174,27 @@ export async function authenticateTokenImpl(req: Request): Promise<Authenticatio
           return await getLoginForGatewayAuth(req, syntheticHeaders);
         }
       } catch (err) {
+        rethrowIfUnavailable(err);
         getLogger().warn('HealthTalk session-cookie auth failed', { err: String(err) });
       }
     }
   }
 
   return undefined;
+}
+
+/**
+ * A temporary outage (the database is full or unreachable) is not a failed sign-in.
+ * Swallowing it would answer 401, and client apps treat 401 as "signed out". Rethrow it as a 503 instead.
+ * @param err - The error caught while looking up the gateway user.
+ */
+function rethrowIfUnavailable(err: unknown): void {
+  if (err instanceof OperationOutcomeError && isServiceUnavailable(err.outcome)) {
+    throw err;
+  }
+  if (isTransientDatabaseError(err)) {
+    throw new OperationOutcomeError(serviceUnavailable('Database temporarily unavailable'), { cause: err });
+  }
 }
 
 export function isExtendedMode(req: Request | IncomingMessage): boolean {

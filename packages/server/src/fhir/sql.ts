@@ -8,10 +8,12 @@ import {
   conflict,
   normalizeOperationOutcome,
   serverTimeout,
+  serviceUnavailable,
 } from '@medplum/core';
 import type { Period } from '@medplum/fhirtypes';
 import { env } from 'node:process';
 import type { Client, Pool, PoolClient } from 'pg';
+import { isTransientDatabaseError } from '../database-errors';
 import { getLogger } from '../logger';
 import type { ColumnSearchParameterImplementation } from './searchparameter';
 
@@ -646,6 +648,12 @@ export function normalizeDatabaseError(err: any): OperationOutcomeError {
   if (err instanceof OperationOutcomeError) {
     // Pass through already-normalized errors
     return err;
+  }
+
+  if (isTransientDatabaseError(err)) {
+    // The database or its pooler is full or unreachable -> 503, so clients retry instead of treating it as a bad request
+    getLogger().error('Database error', { error: err.message, stack: err.stack, code: err.code, transient: true });
+    return new OperationOutcomeError(serviceUnavailable('Database temporarily unavailable'), { cause: err });
   }
 
   // Handle known Postgres error codes
