@@ -25,6 +25,7 @@
  * See src/config/types.ts for all available configuration options.
  */
 
+import { attachDatabasePool } from '@vercel/functions';
 import express from 'express';
 
 // Import from the bundled dist/ folder (created by esbuild)
@@ -88,7 +89,7 @@ async function getApp() {
     // IMPORTANT: Both initApp and loadConfig must come from the SAME bundle
     // to share the same cachedConfig variable. Importing from separate bundles
     // causes "Config not loaded" errors because each bundle has its own module scope.
-    const { initApp, loadConfig } = await import('../dist/index.js');
+    const { DatabaseMode, getDatabasePool, initApp, loadConfig } = await import('../dist/index.js');
 
     // Configure Redis for Vercel/Upstash (handles both REDIS_URL and manual MEDPLUM_REDIS_* vars)
     configureRedisForVercel();
@@ -111,13 +112,42 @@ async function getApp() {
     // Create Express app and initialize Medplum
     const app = express();
     await initApp(app, config);
-    
+
+    // Vercel pauses an idle function instance without closing its sockets. Supavisor's session-mode
+    // pool counts every open connection, so paused instances kept slots until Vercel destroyed them.
+    // attachDatabasePool closes idle connections before the instance is paused.
+    attachDatabasePool(getDatabasePool(DatabaseMode.WRITER));
+    const readerPool = getDatabasePool(DatabaseMode.READER);
+    if (readerPool !== getDatabasePool(DatabaseMode.WRITER)) {
+      attachDatabasePool(readerPool);
+    }
+
     // Cache the initialized app
     expressApp = app;
   })();
 
-  await initAppPromise;
+  try {
+    await initAppPromise;
+  } catch (err) {
+    // Do not keep a failed start: the next request on this instance must try again,
+    // otherwise the instance answers every request with an error until Vercel replaces it.
+    initAppPromise = null;
+    await shutdownPartialStart();
+    throw err;
+  }
   return expressApp;
+}
+
+/**
+ * Closes whatever a failed start opened (database pools, Redis, workers) before the next attempt.
+ */
+async function shutdownPartialStart() {
+  try {
+    const { shutdownApp } = await import('../dist/index.js');
+    await shutdownApp();
+  } catch (err) {
+    console.error('[Medplum] Cleanup after failed initialization failed:', err?.message ?? err);
+  }
 }
 
 /**
@@ -130,7 +160,9 @@ export default async function handler(req, res) {
     app(req, res);
   } catch (error) {
     console.error('Medplum Server initialization error:', error);
-    res.status(500).json({
+    // 503 with Retry-After: the start is retried on the next request, so this is temporary
+    res.setHeader('Retry-After', '2');
+    res.status(503).json({
       error: 'Server initialization failed',
       message: process.env.NODE_ENV === 'development' ? error.message : undefined,
     });
